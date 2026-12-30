@@ -23,6 +23,35 @@
           <h1 class="app-title">Habits</h1>
           <span id="today-label" class="today-label">--/--</span>
         </div>
+        <div id="period-switch" class="period-switch" role="tablist" aria-label="表示期間">
+          <button
+            type="button"
+            class="period-btn is-active"
+            data-mode="30d"
+            role="tab"
+            aria-selected="true"
+          >
+            30日
+          </button>
+          <button
+            type="button"
+            class="period-btn"
+            data-mode="month"
+            role="tab"
+            aria-selected="false"
+          >
+            月別
+          </button>
+          <button
+            type="button"
+            class="period-btn"
+            data-mode="year"
+            role="tab"
+            aria-selected="false"
+          >
+            1年
+          </button>
+        </div>
         <div class="header-right">
           <span id="summary-pill" class="summary-pill" aria-label="今日の達成数">-/-</span>
           <span
@@ -63,6 +92,17 @@
         <span id="goal-title" class="goal-badge">今年の目標</span>
         <p id="goal-text" class="goal-text">目標を読み込み中...</p>
       </section>
+
+      <!-- Month Navigator (Visible only in Monthly Mode) -->
+      <nav id="month-nav" class="month-nav hidden" aria-label="月切替">
+        <button id="month-prev-btn" class="month-nav-btn" type="button" aria-label="前の月">
+          &lt;
+        </button>
+        <span id="month-label" class="month-label">----年--月</span>
+        <button id="month-next-btn" class="month-nav-btn" type="button" aria-label="次の月">
+          &gt;
+        </button>
+      </nav>
 
       <!-- Main Habits Card List -->
       <main id="habits-container" class="habits-container" aria-live="polite">
@@ -132,8 +172,24 @@
             <button id="test-conn-btn" class="ghost-btn" type="button">接続テスト</button>
             <button id="save-settings-btn" class="primary-btn" type="submit">保存して同期</button>
           </div>
+
+          <div class="modal-divider" role="separator"></div>
+
+          <label class="toggle-field" for="input-allow-past-edit">
+            <div class="toggle-copy">
+              <span class="toggle-title">過去日の編集を一時許可する</span>
+              <span class="toggle-desc">ONの間のみ確認ダイアログ付きで過去日を修正可能（再読込で必ずOFF）</span>
+            </div>
+            <input
+              id="input-allow-past-edit"
+              class="toggle-checkbox"
+              type="checkbox"
+            />
+            <span class="toggle-switch" aria-hidden="true"></span>
+          </label>
+
           <p class="modal-hint">
-            設定はこの端末の localStorage にのみ保存されます。
+            URL・トークン設定はこの端末の localStorage にのみ保存されます。
           </p>
         </form>
       </div>
