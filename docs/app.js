@@ -4,8 +4,11 @@
   const STORAGE_SETTINGS_KEY = 'habit_tracker_settings_v1';
   const STORAGE_STATE_KEY = 'habit_tracker_state_cache_v1';
   const STORAGE_VIEW_MODE_KEY = 'habit_tracker_view_mode_v1';
+
   const DAYS_SHORT = 30;
-  const DAYS_LONG = 365;
+  const FETCH_DAYS = 365;
+  const DEFAULT_DEADLINE = '2027-12-31';
+  const DEFAULT_DEADLINE_LABEL = '2027年末まで';
   const WEEKDAYS_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
   const els = {
@@ -15,21 +18,42 @@
     syncDot: document.getElementById('sync-dot'),
     refreshBtn: document.getElementById('refresh-btn'),
     settingsBtn: document.getElementById('settings-btn'),
+    emptyState: document.getElementById('empty-state'),
+    emptyOpenSettings: document.getElementById('empty-open-settings'),
+    // Goal Tab
+    viewGoal: document.getElementById('view-goal'),
     goalTitle: document.getElementById('goal-title'),
-    goalText: document.getElementById('goal-text'),
+    goalLines: document.getElementById('goal-lines'),
+    deadlineLabel: document.getElementById('deadline-label'),
+    countdownValue: document.getElementById('countdown-value'),
+    deadlineSub: document.getElementById('deadline-sub'),
+    annualLabel: document.getElementById('annual-label'),
+    annualRateValue: document.getElementById('annual-rate-value'),
+    annualSub: document.getElementById('annual-sub'),
+    goalTodaySummary: document.getElementById('goal-today-summary'),
+    goalProgressFill: document.getElementById('goal-progress-fill'),
+    goalTodayDots: document.getElementById('goal-today-dots'),
+    goHabitsBtn: document.getElementById('go-habits-btn'),
+    // Habits Tab
+    viewHabits: document.getElementById('view-habits'),
     monthNav: document.getElementById('month-nav'),
     monthPrevBtn: document.getElementById('month-prev-btn'),
     monthLabel: document.getElementById('month-label'),
     monthNextBtn: document.getElementById('month-next-btn'),
-    emptyState: document.getElementById('empty-state'),
-    emptyOpenSettings: document.getElementById('empty-open-settings'),
     habitsList: document.getElementById('habits-list'),
+    // Bottom Nav
+    bottomNav: document.getElementById('bottom-nav'),
+    tabBtnGoal: document.getElementById('tab-btn-goal'),
+    tabBtnHabits: document.getElementById('tab-btn-habits'),
+    // Settings Modal
     settingsModal: document.getElementById('settings-modal'),
     modalCloseBtn: document.getElementById('modal-close-btn'),
     settingsForm: document.getElementById('settings-form'),
     inputGasUrl: document.getElementById('input-gas-url'),
     inputApiToken: document.getElementById('input-api-token'),
     toggleTokenBtn: document.getElementById('toggle-token-btn'),
+    inputGoalDeadline: document.getElementById('input-goal-deadline'),
+    inputGoalDeadlineLabel: document.getElementById('input-goal-deadline-label'),
     settingsStatus: document.getElementById('settings-status'),
     testConnBtn: document.getElementById('test-conn-btn'),
     saveSettingsBtn: document.getElementById('save-settings-btn'),
@@ -39,6 +63,8 @@
 
   let settings = loadSettings();
   let lastSyncedState = loadCachedState();
+  // 初期表示は前回のタブ状態を保持せず、毎回必ず「目標」タブを表示する
+  let activeTab = 'goal';
   let viewMode = loadViewMode();
   let selectedMonth = '';
   // 過去日の編集許可フラグ（メモリ保持のみ・ページ再読込で必ずOFFに戻る）
@@ -54,6 +80,7 @@
     registerServiceWorker();
     bindEvents();
     updatePeriodSwitchUi();
+    updateTabUi();
 
     if (lastSyncedState) {
       if (!selectedMonth && lastSyncedState.today) {
@@ -61,7 +88,9 @@
       }
       render();
     } else {
-      els.todayLabel.textContent = formatShortDateJa(getLocalTodayYmd());
+      const todayYmd = getLocalTodayYmd();
+      els.todayLabel.textContent = formatShortDateJa(todayYmd);
+      renderCountdown(null, todayYmd);
     }
 
     if (!isConfigured(settings)) {
@@ -69,22 +98,51 @@
       openSettingsModal();
     } else {
       showEmptyState(false);
-      fetchState({
-        silent: Boolean(lastSyncedState),
-        days: getRequiredDays(viewMode),
-      });
+      // 目標タブの年間総合達成率と習慣タブの月別/1年即切替のため初期ロードから365日取得
+      fetchState({ silent: Boolean(lastSyncedState), days: FETCH_DAYS });
     }
   }
 
   function registerServiceWorker() {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {
+    if (!('serviceWorker' in navigator)) return;
+
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloaded = false;
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloaded) return;
+      swReloaded = true;
+      window.location.reload();
+    });
+
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch(() => {
         // Service Worker未対応・ローカルfile://環境では無視
       });
-    }
   }
 
   function bindEvents() {
+    // Bottom Tab Bar
+    if (els.bottomNav) {
+      els.bottomNav.addEventListener('click', (e) => {
+        const btn = e.target.closest('.bottom-tab-btn');
+        if (!btn) return;
+        const tab = btn.dataset.tab;
+        if (tab === 'goal' || tab === 'habits') {
+          switchTab(tab);
+        }
+      });
+    }
+
+    if (els.goHabitsBtn) {
+      els.goHabitsBtn.addEventListener('click', () => switchTab('habits'));
+    }
+
+    // Period Switch (30d / month / year)
     if (els.periodSwitch) {
       els.periodSwitch.addEventListener('click', (e) => {
         const btn = e.target.closest('.period-btn');
@@ -108,7 +166,7 @@
         openSettingsModal();
         return;
       }
-      fetchState({ silent: false, days: getRequiredDays(viewMode) });
+      fetchState({ silent: false, days: FETCH_DAYS });
     });
 
     els.settingsBtn.addEventListener('click', openSettingsModal);
@@ -169,10 +227,8 @@
         if (!habitId || !date) return;
 
         if (isToday) {
-          // 今日のマスは従来どおりワンタップ切替可
           handleToggleHabitDate(habitId, date, false);
         } else {
-          // 過去日セル: デフォルト閲覧専用 / 一時許可ON時のみ確認ダイアログ付きで変更可
           handlePastCellClick(habitId, date);
         }
       }
@@ -185,14 +241,56 @@
         isConfigured(settings) &&
         pendingQueue.length === 0
       ) {
-        fetchState({ silent: true, days: getRequiredDays(viewMode) });
+        fetchState({ silent: true, days: FETCH_DAYS });
       }
     });
   }
 
   /* =========================================================
-   * 期間モード管理・localStorage
+   * タブ・期間モード管理
    * ========================================================= */
+
+  function switchTab(nextTab) {
+    if (nextTab !== 'goal' && nextTab !== 'habits') return;
+    if (activeTab === nextTab) return;
+
+    activeTab = nextTab;
+    if (activeTab === 'habits' && viewMode === 'year') {
+      shouldScrollYearToRight = true;
+    }
+    updateTabUi();
+
+    if (activeTab === 'habits' && viewMode === 'year') {
+      restoreYearScrollPositions();
+    }
+  }
+
+  function updateTabUi() {
+    const configured = isConfigured(settings);
+    const isGoal = activeTab === 'goal';
+
+    if (els.tabBtnGoal) {
+      els.tabBtnGoal.classList.toggle('is-active', isGoal);
+      els.tabBtnGoal.setAttribute('aria-selected', String(isGoal));
+    }
+    if (els.tabBtnHabits) {
+      els.tabBtnHabits.classList.toggle('is-active', !isGoal);
+      els.tabBtnHabits.setAttribute('aria-selected', String(!isGoal));
+    }
+
+    // ヘッダーの期間切替・サマリピルは「習慣」タブのみ表示
+    if (els.periodSwitch) {
+      els.periodSwitch.classList.toggle('hidden', isGoal || !configured);
+    }
+    if (els.summaryPill) {
+      els.summaryPill.classList.toggle('hidden', isGoal || !configured);
+    }
+
+    if (configured) {
+      els.viewGoal.classList.toggle('hidden', !isGoal);
+      els.viewHabits.classList.toggle('hidden', isGoal);
+    }
+  }
 
   function loadViewMode() {
     try {
@@ -214,10 +312,6 @@
     }
   }
 
-  function getRequiredDays(mode) {
-    return mode === '30d' ? DAYS_SHORT : DAYS_LONG;
-  }
-
   function getStateHistoryDays(state) {
     if (!state || !Array.isArray(state.habits)) return 0;
     const declared = Number(state.days) || 0;
@@ -226,10 +320,6 @@
         ? state.habits[0].history.length
         : 0;
     return Math.max(declared, actual);
-  }
-
-  function hasRequiredDays(state, requiredDays) {
-    return getStateHistoryDays(state) >= requiredDays;
   }
 
   function updatePeriodSwitchUi() {
@@ -261,9 +351,9 @@
 
     render();
 
-    const requiredDays = getRequiredDays(viewMode);
-    if (isConfigured(settings) && !hasRequiredDays(lastSyncedState, requiredDays)) {
-      fetchState({ silent: true, days: requiredDays });
+    // 365日データが未取得だった場合のみフォールバック取得
+    if (isConfigured(settings) && getStateHistoryDays(lastSyncedState) < FETCH_DAYS) {
+      fetchState({ silent: true, days: FETCH_DAYS });
     }
   }
 
@@ -276,7 +366,6 @@
     const clamped = clampMonthYm(next, bounds.minMonth, bounds.maxMonth);
     if (clamped !== selectedMonth) {
       selectedMonth = clamped;
-      // 365日データを既に保持していれば再通信せず即描画
       render();
     }
   }
@@ -288,14 +377,18 @@
   function loadSettings() {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-      if (!raw) return { gasUrl: '', apiToken: '' };
+      if (!raw) {
+        return { gasUrl: '', apiToken: '', goalDeadline: '', goalDeadlineLabel: '' };
+      }
       const parsed = JSON.parse(raw);
       return {
         gasUrl: String(parsed.gasUrl || '').trim(),
         apiToken: String(parsed.apiToken || '').trim(),
+        goalDeadline: normalizeYmdInput(parsed.goalDeadline),
+        goalDeadlineLabel: String(parsed.goalDeadlineLabel || '').trim(),
       };
     } catch (_e) {
-      return { gasUrl: '', apiToken: '' };
+      return { gasUrl: '', apiToken: '', goalDeadline: '', goalDeadlineLabel: '' };
     }
   }
 
@@ -303,6 +396,8 @@
     settings = {
       gasUrl: String(next.gasUrl || '').trim(),
       apiToken: String(next.apiToken || '').trim(),
+      goalDeadline: normalizeYmdInput(next.goalDeadline),
+      goalDeadlineLabel: String(next.goalDeadlineLabel || '').trim(),
     };
     localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
   }
@@ -335,6 +430,12 @@
     els.inputApiToken.value = settings.apiToken || '';
     els.inputApiToken.type = 'password';
     els.toggleTokenBtn.textContent = '表示';
+    if (els.inputGoalDeadline) {
+      els.inputGoalDeadline.value = settings.goalDeadline || '';
+    }
+    if (els.inputGoalDeadlineLabel) {
+      els.inputGoalDeadlineLabel.value = settings.goalDeadlineLabel || '';
+    }
     if (els.inputAllowPastEdit) {
       els.inputAllowPastEdit.checked = allowPastEdit;
     }
@@ -357,6 +458,8 @@
     return {
       gasUrl: els.inputGasUrl.value.trim(),
       apiToken: els.inputApiToken.value.trim(),
+      goalDeadline: els.inputGoalDeadline ? normalizeYmdInput(els.inputGoalDeadline.value) : '',
+      goalDeadlineLabel: els.inputGoalDeadlineLabel ? els.inputGoalDeadlineLabel.value.trim() : '',
     };
   }
 
@@ -390,7 +493,7 @@
     els.saveSettingsBtn.disabled = true;
     setSettingsStatus('保存して同期中...', '');
     try {
-      const data = await requestState(candidate, getRequiredDays(viewMode));
+      const data = await requestState(candidate, FETCH_DAYS);
       saveSettingsToStorage(candidate);
       lastSyncedState = data;
       pendingQueue = [];
@@ -402,6 +505,7 @@
       }
       saveCachedState(data);
       showEmptyState(false);
+      updateTabUi();
       render();
       setSyncDot('synced');
       closeSettingsModal();
@@ -448,7 +552,7 @@
       habitId: job.habitId,
       date: job.date,
       done: job.done,
-      days: getRequiredDays(viewMode),
+      days: FETCH_DAYS,
     };
 
     // CORSプリフライト回避のため text/plain;charset=utf-8 でJSON文字列を送信
@@ -473,7 +577,7 @@
   }
 
   async function fetchState({ silent, days }) {
-    const targetDays = days || getRequiredDays(viewMode);
+    const targetDays = days || FETCH_DAYS;
     const prevDays = getStateHistoryDays(lastSyncedState);
     setSyncDot('syncing');
     try {
@@ -484,6 +588,7 @@
         shouldScrollYearToRight = true;
       }
       showEmptyState(false);
+      updateTabUi();
       render();
       setSyncDot(pendingQueue.length > 0 ? 'syncing' : 'synced');
       if (!silent) {
@@ -535,7 +640,6 @@
     const displayState = computeDisplayState();
     if (!displayState) return;
 
-    // 未来日ガード
     if (displayState.today && date > displayState.today) return;
 
     const habit = displayState.habits.find((h) => h.id === habitId);
@@ -559,11 +663,9 @@
     };
     pendingQueue.push(newJob);
 
-    // 楽観的UIで即時反映
     render();
     setSyncDot('syncing');
 
-    // 過去日修正（および今日の操作）を明確にトースト表示して誤タップに気づけるようにする
     const statusWord = nextDone ? '完了' : '未完了';
     const dateShort = formatMonthDay(date);
     if (isPastDate) {
@@ -586,15 +688,12 @@
 
         try {
           const serverState = await postSetHabit(settings, job);
-          // 先頭ジョブ確定 → サーバー最新状態をベースに更新
           pendingQueue.shift();
           lastSyncedState = serverState;
           saveCachedState(serverState);
           render();
         } catch (err) {
-          // 失敗したジョブを取り消して直前の確定状態へロールバック
           pendingQueue.shift();
-          // 同一 (habitId, date) の後続ジョブも不整合を防ぐためクリア
           pendingQueue = pendingQueue.filter(
             (q) => !(q.habitId === job.habitId && q.date === job.date)
           );
@@ -681,7 +780,218 @@
   }
 
   /* =========================================================
-   * レンダリング
+   * 目標タブの計算・レンダリング
+   * ========================================================= */
+
+  /**
+   * 目標期日・ラベルを優先順位に従って解決
+   * 1. 設定モーダル（localStorage）
+   * 2. GAS config / goal レスポンス
+   * 3. デフォルト（2027-12-31 / 2027年末まで）
+   */
+  function resolveGoalDeadline(state) {
+    const apiGoal = (state && state.goal) || {};
+    const apiConfig = (state && state.config) || {};
+
+    const apiDeadline = normalizeYmdInput(
+      apiGoal.deadline || apiGoal.goal_deadline || apiConfig.goal_deadline
+    );
+    const apiLabel = String(
+      apiGoal.deadlineLabel || apiGoal.goal_deadline_label || apiConfig.goal_deadline_label || ''
+    ).trim();
+
+    const deadline = settings.goalDeadline || apiDeadline || DEFAULT_DEADLINE;
+    let label = settings.goalDeadlineLabel || apiLabel;
+    if (!label) {
+      label = deadline === DEFAULT_DEADLINE ? DEFAULT_DEADLINE_LABEL : `${deadline}まで`;
+    }
+
+    return { deadline, label };
+  }
+
+  function renderCountdown(state, todayStr) {
+    const { deadline, label } = resolveGoalDeadline(state);
+    els.deadlineLabel.textContent = label;
+
+    const diffDays = diffYmdDays(todayStr, deadline);
+    els.countdownValue.classList.remove('is-text-only');
+    els.countdownValue.replaceChildren();
+
+    if (diffDays > 0) {
+      const prefix = document.createElement('span');
+      prefix.className = 'metric-unit';
+      prefix.textContent = 'あと';
+      const num = document.createElement('span');
+      num.className = 'metric-value-num';
+      num.textContent = String(diffDays);
+      const suffix = document.createElement('span');
+      suffix.className = 'metric-unit';
+      suffix.textContent = '日';
+      els.countdownValue.append(prefix, num, suffix);
+      els.deadlineSub.textContent = deadline;
+    } else if (diffDays === 0) {
+      els.countdownValue.classList.add('is-text-only');
+      const num = document.createElement('span');
+      num.className = 'metric-value-num';
+      num.textContent = '今日';
+      els.countdownValue.append(num);
+      els.deadlineSub.textContent = deadline;
+    } else {
+      els.countdownValue.classList.add('is-text-only');
+      const num = document.createElement('span');
+      num.className = 'metric-value-num';
+      num.textContent = '達成日経過';
+      els.countdownValue.append(num);
+      els.deadlineSub.textContent = `${Math.abs(diffDays)}日経過 (${deadline})`;
+    }
+  }
+
+  /**
+   * 当年の年間総合達成率を計算
+   * - 当年（現在の西暦年）の「ログが存在する最古の日〜今日（今年ログがなければ今日のみ1日分）」を分母
+   * - 今年の総達成数 ÷ (経過日数 × アクティブ習慣数)
+   */
+  function computeAnnualOverallStats(state) {
+    const todayStr = (state && state.today) || getLocalTodayYmd();
+    const currentYear = todayStr.slice(0, 4);
+    const yearPrefix = currentYear + '-';
+    const habits = state && Array.isArray(state.habits) ? state.habits : [];
+    const habitCount = habits.length;
+
+    let earliestDoneDate = '';
+    for (const habit of habits) {
+      const hist = Array.isArray(habit.history) ? habit.history : [];
+      for (const item of hist) {
+        if (
+          item &&
+          item.done &&
+          typeof item.date === 'string' &&
+          item.date.startsWith(yearPrefix) &&
+          item.date <= todayStr
+        ) {
+          if (!earliestDoneDate || item.date < earliestDoneDate) {
+            earliestDoneDate = item.date;
+          }
+        }
+      }
+    }
+
+    const startDate = earliestDoneDate || todayStr;
+    const elapsedDays = Math.max(1, diffYmdDays(startDate, todayStr) + 1);
+
+    let totalDone = 0;
+    for (const habit of habits) {
+      const hist = Array.isArray(habit.history) ? habit.history : [];
+      for (const item of hist) {
+        if (
+          item &&
+          item.done &&
+          typeof item.date === 'string' &&
+          item.date >= startDate &&
+          item.date <= todayStr
+        ) {
+          totalDone += 1;
+        }
+      }
+    }
+
+    const totalPossible = elapsedDays * habitCount;
+    const rate = totalPossible > 0 ? Math.round((totalDone / totalPossible) * 100) : 0;
+
+    return {
+      year: currentYear,
+      startDate,
+      elapsedDays,
+      totalDone,
+      totalPossible,
+      rate,
+    };
+  }
+
+  function renderGoalTab(state) {
+    const todayStr = state.today || getLocalTodayYmd();
+
+    // 1. ヒーローカード（goal_title + goal_text を ／ or / で改行表示）
+    const title = (state.goal && state.goal.title) || '今年の目標';
+    const rawText = String((state.goal && state.goal.text) || '').trim();
+    els.goalTitle.textContent = title;
+
+    const parts = rawText
+      .split(/[／/]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    els.goalLines.replaceChildren();
+    if (parts.length === 0) {
+      els.goalLines.classList.remove('has-multiple');
+      const p = document.createElement('p');
+      p.className = 'goal-hero-line is-placeholder';
+      p.textContent = '今年の目標を設定してください';
+      els.goalLines.appendChild(p);
+    } else {
+      els.goalLines.classList.toggle('has-multiple', parts.length > 1);
+      for (const part of parts) {
+        const p = document.createElement('p');
+        p.className = 'goal-hero-line';
+        p.textContent = part;
+        els.goalLines.appendChild(p);
+      }
+    }
+
+    // 2. 左カード: 残り日数カウントダウン
+    renderCountdown(state, todayStr);
+
+    // 3. 右カード: 年間総合達成率
+    const annual = computeAnnualOverallStats(state);
+    els.annualLabel.textContent = `${annual.year}年 総合達成率`;
+    els.annualRateValue.replaceChildren();
+    const rateNum = document.createElement('span');
+    rateNum.className = 'metric-value-num';
+    rateNum.textContent = String(annual.rate);
+    const rateUnit = document.createElement('span');
+    rateUnit.className = 'metric-unit';
+    rateUnit.textContent = '%';
+    els.annualRateValue.append(rateNum, rateUnit);
+    els.annualSub.textContent = `今年の累計 ${annual.totalDone} / ${annual.totalPossible}回`;
+    els.annualSub.title = `${annual.startDate} 〜 ${todayStr}（${annual.elapsedDays}日間）`;
+
+    // 4. 今日の進捗カード
+    const habits = Array.isArray(state.habits) ? state.habits : [];
+    const doneToday = state.todaySummary
+      ? state.todaySummary.done
+      : habits.filter((h) => h.todayDone).length;
+    const totalToday = state.todaySummary ? state.todaySummary.total : habits.length;
+    const progressPct = totalToday > 0 ? Math.round((doneToday / totalToday) * 100) : 0;
+
+    els.goalTodaySummary.textContent = `${doneToday} / ${totalToday}`;
+    els.goalTodaySummary.classList.toggle(
+      'is-complete',
+      totalToday > 0 && doneToday >= totalToday
+    );
+    els.goalProgressFill.style.width = `${progressPct}%`;
+
+    const dotsFrag = document.createDocumentFragment();
+    for (const h of habits) {
+      const chip = document.createElement('span');
+      chip.className = 'today-dot-chip' + (h.todayDone ? ' is-done' : '');
+      chip.style.setProperty('--habit-color', h.color || '#38bdf8');
+
+      const bullet = document.createElement('span');
+      bullet.className = 'today-dot-bullet';
+      bullet.setAttribute('aria-hidden', 'true');
+
+      const label = document.createElement('span');
+      label.className = 'today-dot-name';
+      label.textContent = h.name;
+
+      chip.append(bullet, label);
+      dotsFrag.appendChild(chip);
+    }
+    els.goalTodayDots.replaceChildren(dotsFrag);
+  }
+
+  /* =========================================================
+   * 全体 & 習慣タブのレンダリング
    * ========================================================= */
 
   function captureYearScrollPositions() {
@@ -713,7 +1023,7 @@
     const state = computeDisplayState();
     if (!state) return;
 
-    if (viewMode === 'year' && !shouldScrollYearToRight) {
+    if (activeTab === 'habits' && viewMode === 'year' && !shouldScrollYearToRight) {
       captureYearScrollPositions();
     }
 
@@ -727,13 +1037,10 @@
       state.todaySummary.done >= state.todaySummary.total;
     els.summaryPill.classList.toggle('is-complete', Boolean(isAllDone));
 
-    // Goal Banner
-    if (state.goal) {
-      els.goalTitle.textContent = state.goal.title || '今年の目標';
-      els.goalText.textContent = state.goal.text || '';
-    }
+    // Tab 1: Goal View
+    renderGoalTab(state);
 
-    // Month Navigator (Monthly mode only)
+    // Tab 2: Habits View
     const bounds = getMonthBounds(state);
     if (viewMode === 'month') {
       selectedMonth = clampMonthYm(selectedMonth || bounds.maxMonth, bounds.minMonth, bounds.maxMonth);
@@ -745,7 +1052,6 @@
       els.monthNav.classList.add('hidden');
     }
 
-    // Habit Cards
     const habits = Array.isArray(state.habits) ? state.habits : [];
     els.habitsList.style.setProperty('--habit-count', String(Math.max(habits.length, 1)));
     els.habitsList.classList.toggle('is-month-mode', viewMode === 'month');
@@ -758,7 +1064,7 @@
 
     els.habitsList.replaceChildren(frag);
 
-    if (viewMode === 'year') {
+    if (activeTab === 'habits' && viewMode === 'year') {
       restoreYearScrollPositions();
     }
   }
@@ -864,7 +1170,7 @@
       const rate = total > 0 ? Math.round((done / total) * 100) : Number(habit.completionRate) || 0;
       return {
         rate,
-        detail: `直近${total || DAYS_LONG}日: ${done}/${total || DAYS_LONG}日 (${rate}%)`,
+        detail: `直近${total || FETCH_DAYS}日: ${done}/${total || FETCH_DAYS}日 (${rate}%)`,
       };
     }
 
@@ -934,13 +1240,12 @@
 
     const firstDate = history[0].date;
     const lastDate = history[history.length - 1].date;
-    const startDow = getUtcDayOfWeek(firstDate); // 0=日 .. 6=土
+    const startDow = getUtcDayOfWeek(firstDate);
     const endDow = getUtcDayOfWeek(lastDate);
     const trailingEmpty = 6 - endDow;
     const totalSlots = startDow + history.length + trailingEmpty;
     const weekCount = Math.ceil(totalSlots / 7);
 
-    // 各週列に表示する月ラベルを算出（月初1日を含む週列に配置）
     const monthLabelsByWeek = new Map();
     for (let i = 0; i < history.length; i++) {
       const ymd = history[i].date;
@@ -952,7 +1257,6 @@
       }
     }
 
-    // 先頭列(0)にラベルがなく、1〜2列目にもすぐ翌月が来ない場合のみ開始月を表示
     if (!monthLabelsByWeek.has(0) && !monthLabelsByWeek.has(1) && !monthLabelsByWeek.has(2)) {
       const firstMonthNum = Number(firstDate.slice(5, 7));
       monthLabelsByWeek.set(0, `${firstMonthNum}月`);
@@ -961,7 +1265,6 @@
     const track = document.createElement('div');
     track.className = 'year-track';
 
-    // 上部: 月ラベル行
     const monthsRow = document.createElement('div');
     monthsRow.className = 'year-months';
     monthsRow.style.setProperty('--week-count', String(weekCount));
@@ -972,7 +1275,6 @@
       monthsRow.appendChild(labelSpan);
     }
 
-    // 下部: 7行×週列の草グリッド
     const grid = document.createElement('div');
     grid.className = 'year-grid';
 
@@ -1035,9 +1337,13 @@
 
   function showEmptyState(show) {
     els.emptyState.classList.toggle('hidden', !show);
-    els.habitsList.classList.toggle('hidden', show);
-    if (show && els.monthNav) {
-      els.monthNav.classList.add('hidden');
+    if (show) {
+      els.viewGoal.classList.add('hidden');
+      els.viewHabits.classList.add('hidden');
+      if (els.periodSwitch) els.periodSwitch.classList.add('hidden');
+      if (els.summaryPill) els.summaryPill.classList.add('hidden');
+    } else {
+      updateTabUi();
     }
   }
 
@@ -1076,12 +1382,31 @@
     return JSON.parse(JSON.stringify(state));
   }
 
+  function normalizeYmdInput(val) {
+    const s = String(val || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+    const [y, m, d] = s.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+      return '';
+    }
+    return s;
+  }
+
   function getLocalTodayYmd() {
     const now = new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, '0');
     const d = String(now.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
+  }
+
+  function diffYmdDays(fromYmd, toYmd) {
+    const [y1, m1, d1] = fromYmd.split('-').map(Number);
+    const [y2, m2, d2] = toYmd.split('-').map(Number);
+    const ms1 = Date.UTC(y1, m1 - 1, d1);
+    const ms2 = Date.UTC(y2, m2 - 1, d2);
+    return Math.round((ms2 - ms1) / 86400000);
   }
 
   function formatShortDateJa(ymd) {
