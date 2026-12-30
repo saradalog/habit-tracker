@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <meta name="theme-color" content="#0b0f19" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Habit Tracker</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Header -->
+      <header class="app-header">
+        <div class="header-left">
+          <h1 class="app-title">Habits</h1>
+          <span id="today-label" class="today-label">--/--</span>
+        </div>
+        <div class="header-right">
+          <span id="summary-pill" class="summary-pill" aria-label="今日の達成数">-/-</span>
+          <span
+            id="sync-dot"
+            class="sync-dot is-idle"
+            title="同期状態"
+            aria-label="同期状態"
+          ></span>
+          <button
+            id="refresh-btn"
+            class="icon-btn"
+            type="button"
+            title="最新状態を再取得"
+            aria-label="再読み込み"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+          <button
+            id="settings-btn"
+            class="icon-btn"
+            type="button"
+            title="設定"
+            aria-label="設定を開く"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Goal Banner (Always Visible) -->
+      <section class="goal-banner" aria-label="目標">
+        <span id="goal-title" class="goal-badge">今年の目標</span>
+        <p id="goal-text" class="goal-text">目標を読み込み中...</p>
+      </section>
+
+      <!-- Main Habits Card List -->
+      <main id="habits-container" class="habits-container" aria-live="polite">
+        <div id="empty-state" class="empty-state hidden">
+          <p class="empty-title">GAS接続が未設定です</p>
+          <p class="empty-desc">
+            右上の設定ボタンから GAS WebアプリURL と API_TOKEN を登録してください。
+          </p>
+          <button id="empty-open-settings" class="primary-btn" type="button">
+            接続設定を開く
+          </button>
+        </div>
+        <div id="habits-list" class="habits-list"></div>
+      </main>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">API接続設定</h2>
+          <button id="modal-close-btn" class="icon-btn" type="button" aria-label="閉じる">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <form id="settings-form" class="modal-form" autocomplete="off">
+          <label class="field">
+            <span class="field-label">GAS WebアプリURL（/exec）</span>
+            <input
+              id="input-gas-url"
+              class="field-input"
+              type="url"
+              inputmode="url"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span class="field-label">API_TOKEN</span>
+            <div class="token-row">
+              <input
+                id="input-api-token"
+                class="field-input"
+                type="password"
+                placeholder="ScriptPropertiesのAPI_TOKEN"
+                required
+              />
+              <button
+                id="toggle-token-btn"
+                class="ghost-btn"
+                type="button"
+                aria-label="トークン表示切替"
+              >
+                表示
+              </button>
+            </div>
+          </label>
+
+          <p id="settings-status" class="settings-status" aria-live="polite"></p>
+
+          <div class="modal-actions">
+            <button id="test-conn-btn" class="ghost-btn" type="button">接続テスト</button>
+            <button id="save-settings-btn" class="primary-btn" type="submit">保存して同期</button>
+          </div>
+          <p class="modal-hint">
+            設定はこの端末の localStorage にのみ保存されます。
+          </p>
+        </form>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
